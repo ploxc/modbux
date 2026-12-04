@@ -7,6 +7,11 @@
 const int REG_START = 2999; // first register address (doc address 3000)
 const int REG_COUNT = 100;  // covers up to address 3110 (frequency)
 
+// true: every answer goes out TIMEOUT_TEST_DELAY_MS after its request arrives,
+// to test how Modbux takes a device slower than its timeout.
+const bool TIMEOUT_TEST = false;
+const unsigned long TIMEOUT_TEST_DELAY_MS = 3000;
+
 // Write a float32 value to two consecutive holding registers (big-endian word order)
 void writeFloat(int address, float value) {
   union {
@@ -103,6 +108,8 @@ void loop() {
   writeFloat(3081, POWER_FACTOR + noise(0.005));
   writeFloat(3083, POWER_FACTOR);
 
+  // The request waits in the serial buffer while the answer is held back.
+  if (TIMEOUT_TEST && RS485.available() > 0) delay(TIMEOUT_TEST_DELAY_MS);
   ModbusRTUServer.poll();
   delay(500);
 }

@@ -253,9 +253,9 @@ yarn test:e2e:hardware
 ```
 
 These are left out of the normal runs. They talk to an Arduino running
-`tools/arduino/iem3000.ino` over a serial port, and they find the board by its
-USB vendor ID rather than asking, so the run is unattended and skips itself when
-no board is attached.
+`tools/arduino/iem3000/iem3000.ino` over a serial port, and they find the board
+by its USB vendor ID rather than asking, so the run is unattended and skips
+itself when no board is attached.
 
 ### Build
 

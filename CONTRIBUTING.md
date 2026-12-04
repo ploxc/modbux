@@ -119,10 +119,10 @@ installed Modbux's config.
 
 `playwright.config.ts` ignores `99-hardware`, so neither `test:e2e` nor
 `test:e2e:packaged` picks those specs up. They need an Arduino running
-`tools/arduino/iem3000.ino` on a serial port. The board is found by USB vendor
-ID — `manufacturer` is useless for this, it reads "Microsoft" on Windows where
-the generic driver claims the device — and the suite skips itself when no board
-is attached. So the round is unattended, and every `test:all:*` ends with it.
+`tools/arduino/iem3000/iem3000.ino` on a serial port. The board is found by USB
+vendor ID — `manufacturer` is useless for this, it reads "Microsoft" on Windows
+where the generic driver claims the device — and the suite skips itself when no
+board is attached. So the round is unattended, and every `test:all:*` ends with it.
 Use `yarn test:e2e:hardware` to run it alone.
 
 ### Test expectations

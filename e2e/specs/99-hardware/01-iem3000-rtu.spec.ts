@@ -1,7 +1,7 @@
 /**
  * Hardware E2E Test — Schneider iEM3000 via Arduino RTU emulator
  *
- * Requires a physical Arduino Uno running tools/arduino/iem3000.ino
+ * Requires a physical Arduino Uno running tools/arduino/iem3000/iem3000.ino
  * connected via USB serial (9600 baud, 8N1, Slave ID 1).
  *
  * The port is found by USB vendor ID, so the run is unattended:
