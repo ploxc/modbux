@@ -264,10 +264,12 @@ const ScanResultGrid = meme(() => {
       disableColumnSorting
       sx={(theme) => ({
         // The answer is the cell, not a badge inside it: green for a reply
-        // with data, amber for a unit that answered by refusing, red for one
-        // that said nothing at all.
+        // with data, amber for a unit that answered by refusing or after its
+        // timeout, red for one that said nothing at all.
         '& .scan-answered': { backgroundColor: alpha(theme.palette.success.main, 0.22) },
-        '& .scan-refused': { backgroundColor: alpha(theme.palette.warning.main, 0.22) },
+        '& .scan-refused, & .scan-late': {
+          backgroundColor: alpha(theme.palette.warning.main, 0.22)
+        },
         '& .scan-silent': { backgroundColor: alpha(theme.palette.error.main, 0.22) },
         // x-data-grid v8 moved the column headers inside the virtual scroller
         // for column virtualisation, so scoping monospace to the scroller now

@@ -1,6 +1,22 @@
 import { RegisterType, RegisterTypeSchema } from './client'
 import { z } from 'zod'
 
+/**
+ * The timeout a scan gives each request, in milliseconds. Zero switches the
+ * timer off in modbus-serial and the scan then hangs on the first silent unit;
+ * ten seconds an address is already a long afternoon.
+ */
+export const SCAN_TIMEOUT_MIN = 100
+export const SCAN_TIMEOUT_MAX = 10000
+
+/**
+ * The timeout to advise for a unit that answered `after` milliseconds after it
+ * was asked: half as long again, so a unit a little slower on the next request
+ * still makes it, rounded up to 100 ms and no longer than a scan allows.
+ */
+export const adviseScanTimeout = (after: number): number =>
+  Math.min(SCAN_TIMEOUT_MAX, Math.ceil((after * 1.5) / 100) * 100)
+
 // Scan Registers
 export interface ScanRegistersParameters {
   addressRange: [number, number]
@@ -36,6 +52,11 @@ export const ScanUnitIDResultSchema = z.object({
    * is not on the bus gives back.
    */
   refusedRegisterTypes: z.array(RegisterTypeSchema).default([]),
+  /**
+   * Answered after the request had timed out. The unit is there, and slower
+   * than the timeout the scan ran at.
+   */
+  lateRegisterTypes: z.array(RegisterTypeSchema).default([]),
   requestedRegisterTypes: z.array(RegisterTypeSchema),
   errorMessage: ScanUnitIdErrorMessageSchema
 })

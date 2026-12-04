@@ -10,6 +10,7 @@ import {
 import { Visibility, VisibilityOff } from '@mui/icons-material'
 import { meme } from '@renderer/components/shared/inputs/meme'
 import { maskInputProps, MaskInputProps } from '@renderer/components/shared/inputs/types'
+import { SCAN_TIMEOUT_MAX, SCAN_TIMEOUT_MIN } from '@shared'
 import { useRootZustand } from '@renderer/context/root.zustand'
 import { MaskSetFn } from '@renderer/context/root.zustand.types'
 import { ElementType, forwardRef } from 'react'
@@ -36,18 +37,11 @@ export const ScanProgress = meme(() => {
 })
 
 /**
- * The timeout a scan gives each request, in milliseconds. Zero switches the
- * timer off in modbus-serial and the scan then hangs on the first silent unit;
- * ten seconds an address is already a long afternoon.
- *
  * The bounds stay off the mask, which rewrites what you type: clearing the
  * field stores 0, the mask commits that up to its floor, and the digits land
  * behind it. Typing 500 into an empty field gave 10000. Leaving the field is
  * late enough to correct it.
  */
-export const SCAN_TIMEOUT_MIN = 100
-export const SCAN_TIMEOUT_MAX = 10000
-
 export const clampScanTimeout = (timeout: number): number =>
   Math.min(SCAN_TIMEOUT_MAX, Math.max(SCAN_TIMEOUT_MIN, timeout))
 

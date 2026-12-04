@@ -2,7 +2,9 @@ import ModbusRTU from 'modbus-serial'
 import { AppState } from '../state'
 import {
   AddressGroup,
+  adviseScanTimeout,
   BackendMessage,
+  SCAN_TIMEOUT_MAX,
   BaseDataType,
   ClientState,
   convertBitData,
@@ -25,6 +27,7 @@ import { WriteCoilResult, WriteMultipleResult, WriteRegisterResult } from 'modbu
 import round from 'lodash/round'
 import { DateTime } from 'luxon'
 import { v4 } from 'uuid'
+import { LateAnswers } from './lateAnswers'
 
 type TryReadFn = (type: RegisterType, address: number, length: number) => Promise<RegisterData[]>
 
@@ -32,8 +35,22 @@ type ScanUnitIdFn = ({
   id,
   address,
   length,
-  registerTypes
-}: Omit<ScanUnitIDParameters, 'range' | 'timeout'> & { id: number }) => Promise<void>
+  registerTypes,
+  scan
+}: Omit<ScanUnitIDParameters, 'range' | 'timeout'> & {
+  id: number
+  scan: UnitIdScan
+}) => Promise<ScanUnitIDResult | undefined>
+
+/** What one unit id scan keeps across its units. */
+interface UnitIdScan {
+  lateAnswers: LateAnswers
+  /** Each unit's result, from the moment it is sent. */
+  results: ScanUnitIDResult[]
+  /** The requests sent, and how many of them timed out. */
+  requests: number
+  timeouts: number
+}
 
 /**
  * An exception reply rather than silence.
@@ -46,6 +63,23 @@ type ScanUnitIdFn = ({
  */
 const isModbusException = (error: unknown): boolean =>
   typeof (error as { modbusCode?: unknown })?.modbusCode === 'number'
+
+/** modbus-serial's TransactionTimedOutError, the one error a late answer can follow. */
+const isTimeout = (error: unknown): boolean => (error as { errno?: unknown })?.errno === 'ETIMEDOUT'
+
+/**
+ * How long a unit id scan listens, after its last request, for a unit
+ * answering one that timed out: the unit asked last may be the one on the bus.
+ * As long as the longest timeout a scan takes. On site on 3 Dec 2026 a panel
+ * gave no answer within 3 s, and a PLC read it at a 6 s timeout.
+ */
+const LATE_ANSWER_WAIT = SCAN_TIMEOUT_MAX
+
+/** Neither data, nor an exception, nor a late answer, to any request. */
+const heardNothing = (result: ScanUnitIDResult): boolean =>
+  result.registerTypes.length === 0 &&
+  result.refusedRegisterTypes.length === 0 &&
+  result.lateRegisterTypes.length === 0
 
 /** Modbus frames read the way a protocol analyser prints them. */
 const toHexString = (bytes: Uint8Array | undefined): string =>
@@ -729,10 +763,50 @@ export class ModbusClient {
 
     const { range } = params
 
-    this._totalScans = (range[1] - range[0] + 1) * params.registerTypes.length
+    // The wait for late answers takes as many steps of the progress as a
+    // request at this timeout would, each as long.
+    const lateSteps = Math.ceil(LATE_ANSWER_WAIT / params.timeout)
+    this._totalScans = (range[1] - range[0] + 1) * params.registerTypes.length + lateSteps
     this._scansDone = 0
 
-    for (let id = range[0]; id <= range[1]; id++) await this._scanUnitIds({ id, ...params })
+    const scan: UnitIdScan = {
+      lateAnswers: new LateAnswers(this._client, this._appState.connectionConfig.protocol),
+      results: [],
+      requests: 0,
+      timeouts: 0
+    }
+    for (let id = range[0]; id <= range[1]; id++) {
+      const result = await this._scanUnitIds({ id, ...params, scan })
+      if (result) scan.results.push(result)
+    }
+    for (
+      let step = 0;
+      step < lateSteps && scan.lateAnswers.waiting && this._clientState.scanningUniId;
+      step++
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, LATE_ANSWER_WAIT / lateSteps))
+      await this._sendScanProgress()
+    }
+    scan.lateAnswers.stop()
+
+    if (this._clientState.scanningUniId) {
+      // Every unit answered in time, or the last late answer came in.
+      this._windows.send('scan_progress', 100)
+      // An empty bus and a timeout shorter than every unit's answer read the
+      // same, and through a gateway its own timeout drops a late answer before
+      // it reaches this one.
+      if (
+        scan.requests > 0 &&
+        scan.timeouts === scan.requests &&
+        scan.results.every(heardNothing)
+      ) {
+        this._emitMessage({
+          message: `No unit answered within ${params.timeout} ms. If a device is there, raise the timeout; through a gateway, check the gateway's own timeout too.`,
+          variant: 'warning',
+          error: undefined
+        })
+      }
+    }
 
     this._clientState.scanningUniId = false
     this._sendClientState()
@@ -744,13 +818,48 @@ export class ModbusClient {
     this._clientState.scanningUniId = false
   }
 
-  private _scanUnitIds: ScanUnitIdFn = async ({ address, id, length, registerTypes }) => {
+  /**
+   * Asks the unit in `result` for `registerType` through `read` and writes the
+   * answer into `result`. A request that times out is left to the scan's
+   * `lateAnswers`; where the unit answers it after all and its result was
+   * already sent, the result goes again.
+   */
+  private _askUnit = async (
+    result: ScanUnitIDResult,
+    registerType: RegisterType,
+    read: () => Promise<unknown>,
+    scan: UnitIdScan
+  ): Promise<void> => {
+    const askedAt = Date.now()
+    scan.requests++
+    try {
+      await read()
+      result.registerTypes.push(registerType)
+    } catch (error) {
+      result.errorMessage[registerType] = (error as Error).message
+      if (isModbusException(error)) result.refusedRegisterTypes.push(registerType)
+      if (isTimeout(error)) {
+        scan.timeouts++
+        scan.lateAnswers.expect(result.id, registerType, askedAt, (after) => {
+          result.lateRegisterTypes.push(registerType)
+          result.errorMessage[registerType] =
+            `Answered after ${after} ms, set the timeout to ${adviseScanTimeout(after)} ms`
+          // A unit still being asked sends its result when it is done.
+          if (scan.results.includes(result)) this._sendUnitIdResult(result)
+        })
+      }
+    }
+    await this._sendScanProgress()
+  }
+
+  private _scanUnitIds: ScanUnitIdFn = async ({ address, id, length, registerTypes, scan }) => {
     this._client.setID(id)
 
     const result: ScanUnitIDResult = {
       id,
       registerTypes: [],
       refusedRegisterTypes: [],
+      lateRegisterTypes: [],
       requestedRegisterTypes: registerTypes,
       errorMessage: {
         coils: '',
@@ -767,14 +876,7 @@ export class ModbusClient {
 
     if (registerTypes.includes('coils')) {
       // Coils
-      try {
-        await this._client.readCoils(address, length)
-        result.registerTypes.push('coils')
-      } catch (error) {
-        result.errorMessage['coils'] = (error as Error).message
-        if (isModbusException(error)) result.refusedRegisterTypes.push('coils')
-      }
-      await this._sendScanProgress()
+      await this._askUnit(result, 'coils', () => this._client.readCoils(address, length), scan)
     }
 
     if (!this._clientState.scanningUniId) {
@@ -784,14 +886,12 @@ export class ModbusClient {
 
     // Discrete Inputs
     if (registerTypes.includes('discrete_inputs')) {
-      try {
-        await this._client.readDiscreteInputs(address, length)
-        result.registerTypes.push('discrete_inputs')
-      } catch (error) {
-        result.errorMessage['discrete_inputs'] = (error as Error).message
-        if (isModbusException(error)) result.refusedRegisterTypes.push('discrete_inputs')
-      }
-      await this._sendScanProgress()
+      await this._askUnit(
+        result,
+        'discrete_inputs',
+        () => this._client.readDiscreteInputs(address, length),
+        scan
+      )
     }
     if (!this._clientState.scanningUniId) {
       this._sendClientState()
@@ -800,14 +900,12 @@ export class ModbusClient {
 
     // Input Registers
     if (registerTypes.includes('holding_registers')) {
-      try {
-        await this._client.readHoldingRegisters(address, length)
-        result.registerTypes.push('holding_registers')
-      } catch (error) {
-        result.errorMessage['holding_registers'] = (error as Error).message
-        if (isModbusException(error)) result.refusedRegisterTypes.push('holding_registers')
-      }
-      await this._sendScanProgress()
+      await this._askUnit(
+        result,
+        'holding_registers',
+        () => this._client.readHoldingRegisters(address, length),
+        scan
+      )
     }
 
     if (!this._clientState.scanningUniId) {
@@ -817,14 +915,12 @@ export class ModbusClient {
 
     // Holding Registers
     if (registerTypes.includes('input_registers')) {
-      try {
-        await this._client.readInputRegisters(address, length)
-        result.registerTypes.push('input_registers')
-      } catch (error) {
-        result.errorMessage['input_registers'] = (error as Error).message
-        if (isModbusException(error)) result.refusedRegisterTypes.push('input_registers')
-      }
-      await this._sendScanProgress()
+      await this._askUnit(
+        result,
+        'input_registers',
+        () => this._client.readInputRegisters(address, length),
+        scan
+      )
     }
 
     if (!this._clientState.scanningUniId) {
@@ -834,6 +930,7 @@ export class ModbusClient {
 
     await new Promise((resolve) => setTimeout(resolve, 10))
     this._sendUnitIdResult(result)
+    return result
   }
 
   //

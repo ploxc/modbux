@@ -344,6 +344,12 @@ export const useRootZustand = create<
       scanUnitIdResults: [],
       addScanUnitIdResult: (scanUnitIDResult) =>
         set((state) => {
+          // A unit that answers late sends its result again.
+          const index = state.scanUnitIdResults.findIndex(({ id }) => id === scanUnitIDResult.id)
+          if (index !== -1) {
+            state.scanUnitIdResults[index] = scanUnitIDResult
+            return
+          }
           state.scanUnitIdResults.unshift(scanUnitIDResult)
           while (state.scanUnitIdResults.length > 256) state.scanUnitIdResults.pop()
         }),

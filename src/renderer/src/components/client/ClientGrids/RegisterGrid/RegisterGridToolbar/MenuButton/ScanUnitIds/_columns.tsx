@@ -10,21 +10,25 @@ import { Box } from '@mui/material'
  * A refusal is not a silence. An exception reply means the unit is there and
  * talking, and it answered this particular question with no; nothing coming
  * back at all means there is no unit at that address. Both used to be red.
+ * A late answer is a unit there and slower than the timeout.
  */
-export type ScanOutcome = 'answered' | 'refused' | 'silent' | 'unasked'
+export type ScanOutcome = 'answered' | 'refused' | 'late' | 'silent' | 'unasked'
 
 export const outcomeOf = (row: ScanUnitIDResult, type: RegisterType): ScanOutcome =>
   row.registerTypes.includes(type)
     ? 'answered'
     : row.refusedRegisterTypes.includes(type)
       ? 'refused'
-      : row.requestedRegisterTypes.includes(type)
-        ? 'silent'
-        : 'unasked'
+      : row.lateRegisterTypes.includes(type)
+        ? 'late'
+        : row.requestedRegisterTypes.includes(type)
+          ? 'silent'
+          : 'unasked'
 
 const OUTCOME_LABEL: Record<ScanOutcome, string> = {
   answered: 'OK',
   refused: 'EXCEPTION',
+  late: 'LATE',
   silent: 'NO REPLY',
   unasked: ''
 }
@@ -47,13 +51,14 @@ const typeColumn = (registerType: RegisterType, name: string): GridColDef<ScanUn
   disableColumnMenu: false,
   width: 100,
   // The whole cell carries the answer, so the value is the word in it. A
-  // single select rather than free text: there are three answers a unit can
-  // give, and the filter should offer those three rather than ask you to type
+  // single select rather than free text: there are four answers a unit can
+  // give, and the filter should offer those four rather than ask you to type
   // one. Nothing here is editable; the column type is for the filter.
   type: 'singleSelect',
   valueOptions: [
     { value: 'answered', label: OUTCOME_LABEL.answered },
     { value: 'refused', label: OUTCOME_LABEL.refused },
+    { value: 'late', label: OUTCOME_LABEL.late },
     { value: 'silent', label: OUTCOME_LABEL.silent }
   ],
   valueGetter: (_, row): ScanOutcome | null => {
@@ -90,9 +95,9 @@ const errorColumn: GridColDef<ScanUnitIDResult> = {
                 alignItems: 'center',
                 gap: 2,
                 color:
-                  outcomeOf(row, type as RegisterType) === 'refused'
-                    ? theme.palette.warning.main
-                    : theme.palette.error.main
+                  outcomeOf(row, type as RegisterType) === 'silent'
+                    ? theme.palette.error.main
+                    : theme.palette.warning.main
               })}
             >
               <span>{FUNCTION_CODE[type]}:</span>

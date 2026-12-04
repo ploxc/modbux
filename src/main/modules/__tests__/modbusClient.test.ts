@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
+import { EventEmitter } from 'node:events'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { Protocol, Windows } from '@shared'
 import { AppState } from '../../state'
@@ -29,6 +30,8 @@ const createMockModbusRTU = () => ({
   writeFC15: vi.fn(),
   writeFC16: vi.fn(),
   _transactions: {} as Record<string, unknown>,
+  // The frames the port took apart, and the bytes under it.
+  _port: Object.assign(new EventEmitter(), { _client: new EventEmitter() }),
   isDebugEnabled: false
 })
 
@@ -45,6 +48,7 @@ vi.mock('modbus-serial', () => {
 })
 
 import { ModbusClient } from '../modbusClient'
+import crc16 from 'modbus-serial/utils/crc16'
 import ModbusRTU from 'modbus-serial'
 
 const createMockWindows = (): Windows => ({ send: vi.fn() }) as unknown as Windows
@@ -1267,6 +1271,138 @@ describe('ModbusClient', () => {
       const results = getWindowCalls('scan_unit_id_result')
       expect(results.length).toBeLessThan(100)
       expect(client.state.scanningUniId).toBe(false)
+    })
+
+    describe('a unit that answers after its timeout', () => {
+      const timedOut = Object.assign(new Error('Timed out'), { errno: 'ETIMEDOUT' })
+      /** `body` with its CRC, as the TCP port hands a frame over. */
+      const frame = (...body: number[]): Buffer => {
+        const bytes = Buffer.from(body)
+        const crc = Buffer.alloc(2)
+        crc.writeUInt16LE(crc16(bytes))
+        return Buffer.concat([bytes, crc])
+      }
+      const scan = (range: [number, number]) =>
+        client.scanUnitIds({
+          range,
+          address: 0,
+          length: 1,
+          registerTypes: ['holding_registers'],
+          timeout: 500
+        })
+      const hints = () =>
+        getWindowCalls('backend_message').filter((call) =>
+          String(call[1].message).startsWith('No unit answered')
+        )
+
+      beforeEach(async () => {
+        await connectClient()
+        mockModbusRTU.readHoldingRegisters.mockImplementation(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 500))
+          throw timedOut
+        })
+      })
+
+      it('is LATE, with how late it answered and the timeout to set, and the scan stops waiting', async () => {
+        const scanned = scan([5, 5])
+        await vi.advanceTimersByTimeAsync(800)
+        mockModbusRTU._port.emit('data', frame(5, 3, 2, 0x12, 0x34))
+        await vi.advanceTimersByTimeAsync(500)
+        expect(getLastClientState()?.scanningUniId).toBe(false)
+        await scanned
+
+        const result = getWindowCalls('scan_unit_id_result').at(-1)?.[1]
+        expect(result.id).toBe(5)
+        expect(result.lateRegisterTypes).toEqual(['holding_registers'])
+        expect(result.errorMessage.holding_registers).toBe(
+          'Answered after 800 ms, set the timeout to 1200 ms'
+        )
+        expect(hints()).toHaveLength(0)
+      })
+
+      it('is heard up to ten seconds after the last request', async () => {
+        const scanned = scan([5, 5])
+        await vi.advanceTimersByTimeAsync(500 + 9900)
+        expect(getLastClientState()?.scanningUniId).toBe(true)
+        mockModbusRTU._port.emit('data', frame(5, 3, 2, 0x12, 0x34))
+        await vi.advanceTimersByTimeAsync(500)
+        await scanned
+        expect(getWindowCalls('scan_unit_id_result').at(-1)?.[1].lateRegisterTypes).toEqual([
+          'holding_registers'
+        ])
+      })
+
+      it('where no unit answered at all, ends after ten seconds saying to raise the timeout', async () => {
+        const scanned = scan([1, 2])
+        await vi.advanceTimersByTimeAsync(1000 + 9900)
+        expect(getLastClientState()?.scanningUniId).toBe(true)
+        // Each unit and each step of the wait adds a few milliseconds of its own.
+        await vi.advanceTimersByTimeAsync(400)
+        await scanned
+        expect(getLastClientState()?.scanningUniId).toBe(false)
+        expect(hints()).toHaveLength(1)
+        expect(hints()[0]?.[1]).toMatchObject({
+          message:
+            "No unit answered within 500 ms. If a device is there, raise the timeout; through a gateway, check the gateway's own timeout too.",
+          variant: 'warning'
+        })
+      })
+
+      it('says nothing where the scan was stopped, leaves the progress, and stops listening', async () => {
+        const scanned = scan([1, 2])
+        await vi.advanceTimersByTimeAsync(600)
+        client.stopScanningUnitIds()
+        await vi.advanceTimersByTimeAsync(11_000)
+        await scanned
+        expect(hints()).toHaveLength(0)
+        expect(getWindowCalls('scan_progress').at(-1)?.[1]).not.toBe(100)
+        expect(mockModbusRTU._port.listenerCount('data')).toBe(0)
+      })
+
+      it('does not say to raise the timeout where a request failed otherwise', async () => {
+        mockModbusRTU.readHoldingRegisters
+          .mockImplementationOnce(async () => {
+            throw new Error('Port Not Open')
+          })
+          .mockImplementationOnce(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 500))
+            throw timedOut
+          })
+        const scanned = scan([1, 2])
+        await vi.advanceTimersByTimeAsync(11_000)
+        await scanned
+        expect(hints()).toHaveLength(0)
+      })
+
+      it('sends a unit still being asked once it is done, not with the rest unasked', async () => {
+        mockModbusRTU.readCoils.mockImplementation(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 500))
+          throw timedOut
+        })
+        mockModbusRTU.readHoldingRegisters.mockImplementation(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 400))
+          return { data: [0], buffer: Buffer.alloc(2) }
+        })
+        const scanned = client.scanUnitIds({
+          range: [5, 5],
+          address: 0,
+          length: 1,
+          registerTypes: ['coils', 'holding_registers'],
+          timeout: 500
+        })
+        // The coils answer while the holding registers are being asked.
+        await vi.advanceTimersByTimeAsync(800)
+        mockModbusRTU._port.emit('data', frame(5, 1, 1, 0x01))
+        await vi.advanceTimersByTimeAsync(500)
+        await scanned
+
+        const sent = getWindowCalls('scan_unit_id_result')
+        expect(sent).toHaveLength(1)
+        expect(sent[0]?.[1]).toMatchObject({
+          lateRegisterTypes: ['coils'],
+          registerTypes: ['holding_registers']
+        })
+      })
     })
 
     it('scans all four register types', async () => {
