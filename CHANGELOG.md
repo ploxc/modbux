@@ -5,7 +5,7 @@ All notable changes to Modbux will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.3.2] - 2026-12-04
 
 ### Fixed
 
@@ -14,8 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeout set too short made a device that is there look absent. The scan now
   keeps listening, marks such a unit LATE with how late it answered and the
   timeout to set. Where a request timed out, it waits up to 10 seconds after
-  its last request for the answer. Where no unit answered at all, it says to raise
-  the timeout, and through a gateway to check the gateway's own timeout too.
+  its last request for the answer. Where no unit answered at all, it says to
+  raise the timeout, and through a gateway to check the gateway's own timeout
+  too.
+- **A read says when the device answered after the timeout.** A read that
+  timed out said Timed out even where the device answered a few seconds later.
+  Modbux now listens for 10 seconds after a read of one block that timed out,
+  and says how late the device answered and what timeout to set. Over Modbus
+  TCP it also shows the values the device sent. Polling, and a read of several
+  blocks under Read Configuration, do not wait for a late answer.
 
 ## [2.3.1] - 2026-11-12
 

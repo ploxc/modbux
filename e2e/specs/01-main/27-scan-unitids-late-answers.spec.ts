@@ -1,20 +1,28 @@
 import { createServer, type Server, type Socket } from 'net'
 import { test, expect } from '../../fixtures/electron-app'
-import { navigateToClient, disconnectClient, selectRegisterType } from '../../fixtures/helpers'
+import {
+  navigateToClient,
+  disconnectClient,
+  clearData,
+  expectCell,
+  selectRegisterType
+} from '../../fixtures/helpers'
 
 /**
- * A unit that answers after the scan's timeout is on the bus, and the scan
- * says so: LATE, with how late and the timeout to set. A scan where no unit
- * answered at all says to raise the timeout.
+ * A unit that answers after the timeout is on the bus, and Modbux says so.
+ * The scan marks it LATE with how late and the timeout to set, and a scan
+ * where no unit answered at all says to raise the timeout. A read says what
+ * timeout to set, and over TCP shows the values the unit sent.
  *
  * Modbux's own server answers every request in time, so two servers here
- * answer unit 5 alone, 800 ms after it was asked, at a scan timeout of
- * 500 ms: one over Modbus TCP, one passing RTU frames over a socket the way a
- * gateway in transparent mode does. They cover the two places the scan
- * listens, the frames modbus-serial took apart and the bytes under them.
+ * answer unit 5 alone, 6 s after it was asked, the way a panel did on site on
+ * 3 Dec 2026: one over Modbus TCP, one passing RTU frames over a socket the
+ * way a gateway in transparent mode does. They cover the two places Modbux
+ * listens, the frames modbus-serial took apart and the bytes under them. The
+ * scans run at 500 ms, the reads at the default 5 s.
  */
 const LATE_UNIT = 5
-const LATE_BY = 800
+const LATE_BY = 6000
 const TCP_PORT = 15031
 const RTU_OVER_TCP_PORT = 15032
 const SNACKBARS = '.notistack-SnackbarContainer'
@@ -84,7 +92,7 @@ test.describe.serial('Scan Unit IDs — a unit answering after the timeout', () 
   const connect = async (page: import('@playwright/test').Page, port: number): Promise<void> => {
     await page.getByTestId('tcp-host-input').locator('input').fill('127.0.0.1')
     await page.getByTestId('tcp-port-input').locator('input').fill(String(port))
-    await page.getByTestId('client-unitid-input').locator('input').fill('0')
+    await page.getByTestId('client-unitid-input').locator('input').fill(String(LATE_UNIT))
     await page.getByTestId('connect-btn').click()
     await expect(page.getByTestId('connect-btn')).toContainText('Disconnect', { timeout: 10_000 })
   }
@@ -131,7 +139,7 @@ test.describe.serial('Scan Unit IDs — a unit answering after the timeout', () 
     const late = modal.locator(`.MuiDataGrid-row[data-id="${LATE_UNIT}"]`)
     await expect(late.locator('.scan-late')).toContainText('LATE')
     await expect(late).toContainText(
-      /FC3:\s*Answered after 8\d\d ms, set the timeout to 1[23]00 ms/
+      /FC3:\s*Answered after 60\d\d ms, set the timeout to 9[01]00 ms/
     )
     await expect(modal.locator('.scan-silent')).toHaveCount(7)
     await expect(page.getByText('No unit answered')).toHaveCount(0)
@@ -156,6 +164,37 @@ test.describe.serial('Scan Unit IDs — a unit answering after the timeout', () 
     await closeDialog(mainPage)
   })
 
+  /** Reads holding register 0 of `LATE_UNIT` and waits for its late answer. */
+  const readLate = async (page: import('@playwright/test').Page): Promise<void> => {
+    // The read timeout at 5 s, under the 6 s the unit takes.
+    await page.getByTestId('time-settings-btn').click()
+    const timeout = page.getByRole('slider', { name: 'Timeout' })
+    await timeout.focus()
+    await timeout.press('Home')
+    for (let second = 1; second < 5; second++) await timeout.press('ArrowRight')
+    await expect(timeout).toHaveAttribute('aria-valuenow', '5')
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('time-settings-popover')).not.toBeVisible()
+    // readRegisters waits for a row the timeout never gives. Clear is
+    // disabled on an empty grid.
+    if (await page.getByTestId('clear-data-btn').isEnabled()) await clearData(page)
+    await page.getByTestId('reg-address-input').locator('input').fill('0')
+    await page.getByTestId('reg-length-input').locator('input').fill('1')
+    await page.getByTestId('read-btn').click()
+    await expect(page.locator(SNACKBARS)).toContainText(
+      /Unit 5 answered after 60\d\d ms, past the 5 s timeout\. Set the timeout to (9|10) s\./,
+      { timeout: 15_000 }
+    )
+  }
+
+  test('over Modbus TCP, a read answered late shows its values and the timeout to set', async ({
+    mainPage
+  }) => {
+    await readLate(mainPage)
+    await expect(mainPage.locator(SNACKBARS)).toContainText('The values it sent are shown.')
+    await expectCell(mainPage, 0, 'hex', '1234')
+  })
+
   test('where no unit answers at all, the scan says to raise the timeout', async ({ mainPage }) => {
     await scan(mainPage, 1, 4)
     await expect(mainPage.locator(SNACKBARS)).toContainText(
@@ -173,6 +212,13 @@ test.describe.serial('Scan Unit IDs — a unit answering after the timeout', () 
     await scan(mainPage, 1, 8)
     await expectLateRow(mainPage)
     await closeDialog(mainPage)
+  })
+
+  test('over RTU over TCP, a read answered late says the timeout to set, and shows no values', async ({
+    mainPage
+  }) => {
+    await readLate(mainPage)
+    await expect(mainPage.locator('.MuiDataGrid-row[data-id="0"]')).toHaveCount(0)
   })
 
   test('disconnect, and back to plain TCP', async ({ mainPage }) => {

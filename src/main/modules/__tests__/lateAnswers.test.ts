@@ -28,7 +28,7 @@ describe('LateAnswers', () => {
     expect(late.waiting).toBe(true)
 
     port.emit('data', frame(5, 3, 2, 0x12, 0x34))
-    expect(onLate).toHaveBeenCalledWith(805)
+    expect(onLate).toHaveBeenCalledWith(805, frame(5, 3, 2, 0x12, 0x34))
     expect(late.waiting).toBe(false)
   })
 
@@ -46,7 +46,7 @@ describe('LateAnswers', () => {
     bytes.emit('data', Buffer.concat([Buffer.from([0xff, 0x00]), answer.subarray(0, 2)]))
     expect(onLate).not.toHaveBeenCalled()
     bytes.emit('data', answer.subarray(2))
-    expect(onLate).toHaveBeenCalledWith(800)
+    expect(onLate).toHaveBeenCalledWith(800, answer)
   })
 
   it('hears RTU over TCP in the bytes too', () => {

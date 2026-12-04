@@ -43,7 +43,7 @@ interface Expected {
   askedAt: number
   /** How many bytes had arrived when the request timed out: its answer comes after them. */
   after: number
-  onLate: (after: number) => void
+  onLate: (after: number, frame: Buffer) => void
 }
 
 const keyOf = (unitId: number, functionCode: number): string => `${unitId}:${functionCode}`
@@ -86,13 +86,13 @@ export class LateAnswers {
   /**
    * Waits for `unitId` to answer the `registerType` read asked at `askedAt`
    * that timed out, and calls `onLate` with how many milliseconds after it
-   * asked the answer came.
+   * asked the answer came and the answer as an RTU frame.
    */
   expect = (
     unitId: number,
     registerType: RegisterType,
     askedAt: number,
-    onLate: (after: number) => void
+    onLate: (after: number, frame: Buffer) => void
   ): void => {
     this._expected.set(keyOf(unitId, FUNCTION_CODE[registerType]), {
       askedAt,
@@ -122,7 +122,7 @@ export class LateAnswers {
       const end = start + length
       if (crc16(bytes.subarray(start, end - 2)) !== bytes.readUInt16LE(end - 2)) continue
       this._expected.delete(key)
-      expected.onLate(this._now() - expected.askedAt)
+      expected.onLate(this._now() - expected.askedAt, Buffer.from(bytes.subarray(start, end)))
       consumed = end
       start = end - 1
     }

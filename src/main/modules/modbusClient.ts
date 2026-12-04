@@ -2,7 +2,7 @@ import ModbusRTU from 'modbus-serial'
 import { AppState } from '../state'
 import {
   AddressGroup,
-  adviseScanTimeout,
+  adviseTimeout,
   BackendMessage,
   SCAN_TIMEOUT_MAX,
   BaseDataType,
@@ -75,6 +75,25 @@ const isTimeout = (error: unknown): boolean => (error as { errno?: unknown })?.e
  */
 const LATE_ANSWER_WAIT = SCAN_TIMEOUT_MAX
 
+/** The values in the data of a read answer, the way modbus-serial hands them over. */
+const wordsOf = (buffer: Buffer): number[] =>
+  Array.from({ length: buffer.length / 2 }, (_, i) => buffer.readUInt16BE(i * 2))
+const bitsOf = (buffer: Buffer): boolean[] =>
+  Array.from(
+    { length: buffer.length * 8 },
+    (_, i) => ((buffer.readUInt8(i >> 3) >> (i & 7)) & 1) === 1
+  )
+
+/** A read of one block, as it was sent. */
+interface SentRead {
+  unitId: number
+  type: RegisterType
+  address: number
+  length: number
+  timeout: number
+  littleEndian: boolean
+}
+
 /** Neither data, nor an exception, nor a late answer, to any request. */
 const heardNothing = (result: ScanUnitIDResult): boolean =>
   result.registerTypes.length === 0 &&
@@ -107,6 +126,9 @@ export class ModbusClient {
   }
 
   private _pollTimeout: NodeJS.Timeout | undefined
+  /** Listening for a late answer to the last read, and when it stops. */
+  private _readLate: LateAnswers | undefined
+  private _readLateTimeout: NodeJS.Timeout | undefined
   private _totalScans = 1
   private _scansDone = 1
 
@@ -332,6 +354,7 @@ export class ModbusClient {
   // Disconnect
   private _disconnectTimeout: NodeJS.Timeout | undefined
   public disconnect = async (): Promise<void> => {
+    this._stopReadLate()
     this._shouldAutoReconnect = false
     // Set before closing: a serial port emits 'close' during close(), which is
     // sooner than the callback below, and the handler reads this flag to decide
@@ -390,10 +413,82 @@ export class ModbusClient {
       return
     }
 
-    await this._read()
+    this._stopReadLate()
+    // modbus-serial has no port before the first connect; the read says so.
+    if (this._clientState.connectState !== 'connected' || !this._client.isOpen) {
+      await this._read()
+      return
+    }
+    const late = new LateAnswers(this._client, this._appState.connectionConfig.protocol)
+    this._readLate = late
+    await this._read(late)
+    // A read started meanwhile stopped this one's listener and holds its own.
+    if (this._readLate !== late) return
+    if (!late.waiting) {
+      this._stopReadLate()
+      return
+    }
+    this._readLateTimeout = setTimeout(this._stopReadLate, LATE_ANSWER_WAIT)
   }
 
-  private _read = async (): Promise<void> => {
+  /**
+   * Stops listening for a late answer to the last read. Anything that sends
+   * another request of the same kind stops it first, so a late frame the
+   * listener takes answers that read.
+   */
+  private _stopReadLate = (): void => {
+    clearTimeout(this._readLateTimeout)
+    this._readLate?.stop()
+    this._readLate = undefined
+  }
+
+  /**
+   * A read the unit answered `after` milliseconds after it was sent, past its
+   * timeout. Over TCP the values are shown, where the grid still asks for the
+   * same block; over RTU and RTU over TCP the frame carries no transaction id
+   * to tie it to the read, so the message alone.
+   */
+  private _answeredLate = (read: SentRead, after: number, frame: Buffer): void => {
+    const { type, address, length } = this._appState.registerConfig
+    const exception = (frame.readUInt8(1) & 0x80) !== 0
+    const shown =
+      this._appState.connectionConfig.protocol === 'ModbusTcp' &&
+      !exception &&
+      type === read.type &&
+      address === read.address &&
+      length === read.length
+    if (shown) {
+      const buffer = frame.subarray(3, frame.length - 2)
+      const rows =
+        type === 'coils' || type === 'discrete_inputs'
+          ? convertBitData({ data: bitsOf(buffer), buffer }, address, length, false)
+          : convertRegisterData(
+              { data: wordsOf(buffer), buffer },
+              address,
+              read.littleEndian,
+              false
+            )
+      rows.forEach((row) => {
+        row.groupIndex = 0
+      })
+      this._sendGroups([[address, length]])
+      this._sendData(rows)
+    }
+    const advised = adviseTimeout(after)
+    this._emitMessage({
+      message:
+        `Unit ${read.unitId} answered after ${after} ms, past the ${read.timeout / 1000} s timeout` +
+        `${exception ? ', with an exception' : ''}. ` +
+        (advised === undefined
+          ? `No timeout is long enough: the longest is ${SCAN_TIMEOUT_MAX / 1000} s.`
+          : `Set the timeout to ${Math.ceil(advised / 1000)} s.`) +
+        `${shown ? ' The values it sent are shown.' : ''}`,
+      variant: 'warning',
+      error: null
+    })
+  }
+
+  private _read = async (late?: LateAnswers): Promise<void> => {
     if (this._clientState.connectState !== 'connected' || !this._client.isOpen) {
       if (!this._clientState.polling) {
         this._emitMessage({
@@ -423,6 +518,7 @@ export class ModbusClient {
 
     for (let gi = 0; gi < groups.length; gi++) {
       const [a, l] = groups[gi]
+      const askedAt = Date.now()
       try {
         const rows = await this._tryRead(type, a, l)
         rows.forEach((r) => {
@@ -432,6 +528,21 @@ export class ModbusClient {
       } catch (error) {
         const readError = error as Error
         errorMessage = readError.message
+        // A read of several blocks asks the same unit and function code for
+        // each, so a later block's answer would pass for an earlier one's.
+        if (late && groups.length === 1 && isTimeout(error)) {
+          const read: SentRead = {
+            unitId,
+            type,
+            address: a,
+            length: l,
+            timeout: this._appState.registerConfig.timeout,
+            littleEndian: this._appState.registerConfig.littleEndian
+          }
+          late.expect(unitId, type, askedAt, (after, frame) =>
+            this._answeredLate(read, after, frame)
+          )
+        }
 
         if (this._appState.readConfiguration) {
           // Generate error placeholder rows for configured addresses in this failed group
@@ -534,6 +645,7 @@ export class ModbusClient {
   //
   // Polling
   public startPolling = (): void => {
+    this._stopReadLate()
     clearTimeout(this._pollTimeout)
     this._clientState.polling = true
     this._sendClientState()
@@ -757,6 +869,7 @@ export class ModbusClient {
       return
     }
 
+    this._stopReadLate()
     this._client.setTimeout(params.timeout)
     this._clientState.scanningUniId = true
     this._sendClientState()
@@ -842,8 +955,11 @@ export class ModbusClient {
         scan.timeouts++
         scan.lateAnswers.expect(result.id, registerType, askedAt, (after) => {
           result.lateRegisterTypes.push(registerType)
+          const advised = adviseTimeout(after)
           result.errorMessage[registerType] =
-            `Answered after ${after} ms, set the timeout to ${adviseScanTimeout(after)} ms`
+            advised === undefined
+              ? `Answered after ${after} ms, later than the longest timeout, ${SCAN_TIMEOUT_MAX} ms`
+              : `Answered after ${after} ms, set the timeout to ${advised} ms`
           // A unit still being asked sends its result when it is done.
           if (scan.results.includes(result)) this._sendUnitIdResult(result)
         })
@@ -939,6 +1055,7 @@ export class ModbusClient {
   //
   // Scan Registers
   public scanRegisters = async (params: ScanRegistersParameters): Promise<void> => {
+    this._stopReadLate()
     if (this._clientState.polling) {
       this._emitMessage({
         message: 'Cannot scan while polling is enabled',

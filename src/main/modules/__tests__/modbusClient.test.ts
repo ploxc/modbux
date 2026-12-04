@@ -572,6 +572,169 @@ describe('ModbusClient', () => {
     })
   })
 
+  describe('a read the unit answers after its timeout', () => {
+    const timedOut = Object.assign(new Error('Timed out'), { errno: 'ETIMEDOUT' })
+    /** `body` with its CRC, as the ports hand a frame over. */
+    const frame = (...body: number[]): Buffer => {
+      const bytes = Buffer.from(body)
+      const crc = Buffer.alloc(2)
+      crc.writeUInt16LE(crc16(bytes))
+      return Buffer.concat([bytes, crc])
+    }
+    const messages = () =>
+      getWindowCalls('backend_message').filter((call) =>
+        String(call[1].message).startsWith('Unit 1 answered after')
+      )
+
+    beforeEach(async () => {
+      appState.updateConnectionConfig({ unitId: 1 })
+      appState.updateRegisterConfig({
+        type: 'holding_registers',
+        address: 0,
+        length: 2,
+        timeout: 3000
+      })
+      await connectClient()
+      mockModbusRTU.readHoldingRegisters.mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 3000))
+        throw timedOut
+      })
+    })
+
+    it('over TCP shows the values it sent and says what timeout to set', async () => {
+      const read = client.read()
+      await vi.advanceTimersByTimeAsync(3000)
+      await read
+      expect(getWindowCalls('register_data')).toHaveLength(0)
+
+      await vi.advanceTimersByTimeAsync(2800)
+      mockModbusRTU._port.emit('data', frame(1, 3, 4, 0x12, 0x34, 0x00, 0x05))
+
+      expect(messages()).toHaveLength(1)
+      expect(messages()[0]?.[1]).toMatchObject({
+        message:
+          'Unit 1 answered after 5800 ms, past the 3 s timeout. Set the timeout to 9 s. The values it sent are shown.',
+        variant: 'warning'
+      })
+      const rows = getWindowCalls('register_data').at(-1)?.[1]
+      expect(rows.map((row: { id: number; hex: string }) => [row.id, row.hex])).toEqual([
+        [0, '1234'],
+        [1, '0005']
+      ])
+    })
+
+    it('over TCP shows the coils it sent', async () => {
+      appState.updateRegisterConfig({ type: 'coils', length: 3 })
+      mockModbusRTU.readCoils.mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 3000))
+        throw timedOut
+      })
+      const read = client.read()
+      await vi.advanceTimersByTimeAsync(3000)
+      await read
+      mockModbusRTU._port.emit('data', frame(1, 1, 1, 0b101))
+
+      const rows = getWindowCalls('register_data').at(-1)?.[1]
+      expect(rows.map((row: { id: number; bit: boolean }) => [row.id, row.bit])).toEqual([
+        [0, true],
+        [1, false],
+        [2, true]
+      ])
+    })
+
+    it('over RTU says what timeout to set, and shows no values', async () => {
+      appState.updateConnectionConfig({ protocol: 'ModbusRtu' })
+      const read = client.read()
+      await vi.advanceTimersByTimeAsync(3000)
+      await read
+
+      mockModbusRTU._port._client.emit('data', frame(1, 3, 4, 0x12, 0x34, 0x00, 0x05))
+      expect(messages()).toHaveLength(1)
+      expect(messages()[0]?.[1].message).not.toContain('values')
+      expect(getWindowCalls('register_data')).toHaveLength(0)
+    })
+
+    it('stops listening ten seconds after the read', async () => {
+      const read = client.read()
+      await vi.advanceTimersByTimeAsync(3000)
+      await read
+      await vi.advanceTimersByTimeAsync(9900)
+      expect(mockModbusRTU._port.listenerCount('data')).toBe(1)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(mockModbusRTU._port.listenerCount('data')).toBe(0)
+    })
+
+    it('stops listening for the last read once another starts, and never while polling', async () => {
+      const read = client.read()
+      await vi.advanceTimersByTimeAsync(3000)
+      await read
+      client.startPolling()
+      expect(mockModbusRTU._port.listenerCount('data')).toBe(0)
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(mockModbusRTU._port.listenerCount('data')).toBe(0)
+      client.stopPolling()
+    })
+
+    it('does not listen after a read of several blocks', async () => {
+      appState.setReadConfiguration(true)
+      appState.setRegisterMapping({
+        coils: {},
+        discrete_inputs: {},
+        input_registers: {},
+        holding_registers: { 0: { dataType: 'uint16' }, 100: { dataType: 'uint16' } }
+      })
+      const read = client.read()
+      await vi.advanceTimersByTimeAsync(6000)
+      await read
+      expect(mockModbusRTU._port.listenerCount('data')).toBe(0)
+      appState.setReadConfiguration(false)
+    })
+
+    it('keeps listening for a read started while another was still out', async () => {
+      // The first answers in time, after the second went out.
+      mockModbusRTU.readHoldingRegisters.mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 2000))
+        return { data: [1, 2], buffer: Buffer.from([0, 1, 0, 2]) }
+      })
+      const first = client.read()
+      await vi.advanceTimersByTimeAsync(1000)
+      const second = client.read()
+      await vi.advanceTimersByTimeAsync(3000)
+      await first
+      await vi.advanceTimersByTimeAsync(1000)
+      await second
+      mockModbusRTU._port.emit('data', frame(1, 3, 4, 0x12, 0x34, 0x00, 0x05))
+      expect(messages()).toHaveLength(1)
+    })
+
+    it('says no timeout is long enough for a unit ten seconds late or more', async () => {
+      const read = client.read()
+      await vi.advanceTimersByTimeAsync(3000)
+      await read
+      await vi.advanceTimersByTimeAsync(7000)
+      mockModbusRTU._port.emit('data', frame(1, 3, 4, 0x12, 0x34, 0x00, 0x05))
+      expect(messages()[0]?.[1].message).toContain(
+        'answered after 10000 ms, past the 3 s timeout. No timeout is long enough: the longest is 10 s.'
+      )
+    })
+
+    it('shows no values where the grid asks for another block by now', async () => {
+      const read = client.read()
+      await vi.advanceTimersByTimeAsync(3000)
+      await read
+      appState.updateRegisterConfig({ address: 100 })
+      mockModbusRTU._port.emit('data', frame(1, 3, 4, 0x12, 0x34, 0x00, 0x05))
+      expect(messages()).toHaveLength(1)
+      expect(getWindowCalls('register_data')).toHaveLength(0)
+    })
+
+    it('does not listen after a read every unit answered in time', async () => {
+      setupHoldingRegisterReadMock([1, 2])
+      await client.read()
+      expect(mockModbusRTU._port.listenerCount('data')).toBe(0)
+    })
+  })
+
   describe('read with data', () => {
     it('reads holding registers and sends data', async () => {
       await connectClient()

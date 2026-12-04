@@ -12,10 +12,14 @@ export const SCAN_TIMEOUT_MAX = 10000
 /**
  * The timeout to advise for a unit that answered `after` milliseconds after it
  * was asked: half as long again, so a unit a little slower on the next request
- * still makes it, rounded up to 100 ms and no longer than a scan allows.
+ * still makes it, rounded up to 100 ms and no longer than a scan allows. None
+ * where the unit took the longest timeout or more, which is also where the
+ * read's Timeout slider ends.
  */
-export const adviseScanTimeout = (after: number): number =>
-  Math.min(SCAN_TIMEOUT_MAX, Math.ceil((after * 1.5) / 100) * 100)
+export const adviseTimeout = (after: number): number | undefined =>
+  after >= SCAN_TIMEOUT_MAX
+    ? undefined
+    : Math.min(SCAN_TIMEOUT_MAX, Math.ceil((after * 1.5) / 100) * 100)
 
 // Scan Registers
 export interface ScanRegistersParameters {
