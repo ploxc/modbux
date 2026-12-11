@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.3.2] - 2026-12-04
 
+### Changed
+
+- **A value generator runs as fast as every 0.1 seconds.** Its interval took
+  whole seconds from 1 to 10, too slow for a simulation that wants a value
+  every 100 ms. It now takes tenths of a second from 0.1, with a dot or a
+  comma.
+
 ### Fixed
 
 - **The unit ID scan finds a device slower than its timeout.** A unit that

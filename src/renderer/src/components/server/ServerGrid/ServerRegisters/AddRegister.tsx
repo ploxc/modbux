@@ -321,12 +321,14 @@ const IntervalInputForward = forwardRef<HTMLInputElement, MaskInputProps>((props
     <IMaskInput
       {...other}
       mask={IMask.MaskedNumber}
-      min={1}
+      min={0.1}
       max={10}
       autofix
       {...{
-        scale: 0,
-        thousandsSeparator: ''
+        scale: 1,
+        thousandsSeparator: '',
+        radix: '.',
+        mapToRadix: ['.', ',']
       }}
       inputRef={ref}
       onAccept={(value) => set(value, notEmpty(value))}

@@ -374,4 +374,51 @@ test.describe.serial('AddRegister modal — state management and validation', ()
     await mainPage.keyboard.press('Escape')
     await mainPage.waitForTimeout(300)
   })
+
+  // ─── Generator interval in tenths of a second ────────────────────────
+
+  test('the interval takes tenths of a second, with a dot or a comma', async ({ mainPage }) => {
+    await mainPage.getByTestId('add-holding_registers-btn').click()
+    await mainPage.getByTestId('add-reg-generator-btn').click()
+    const intervalInput = mainPage.getByTestId('add-reg-interval-input').locator('input')
+
+    await intervalInput.fill('0.5')
+    await expect(intervalInput).toHaveValue('0.5')
+    await intervalInput.fill('0,3')
+    await expect(intervalInput).toHaveValue('0.3')
+    await intervalInput.fill('2.25')
+    await expect(intervalInput).toHaveValue('2.2')
+
+    await mainPage.keyboard.press('Escape')
+    await expect(mainPage.getByTestId('add-reg-address-input')).not.toBeVisible()
+  })
+
+  test('a generator at 0.1 s changes its value several times a second', async ({ mainPage }) => {
+    await addRegister(mainPage, {
+      registerType: 'holding_registers',
+      address: 500,
+      dataType: 'FLOAT',
+      mode: 'generator',
+      min: '0',
+      max: '1000',
+      interval: '0.1',
+      comment: 'fast'
+    })
+
+    // At the old floor of 1 s, one second shows at most two values. The row
+    // carries no test id of its own, so it is reached from its edit button.
+    const row = mainPage.getByTestId('server-edit-reg-holding_registers-500').locator('xpath=..')
+    await expect(row).toContainText('fast')
+    const seen = new Set<string>()
+    for (let sample = 0; sample < 10; sample++) {
+      seen.add(await row.innerText())
+      await mainPage.waitForTimeout(100)
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(5)
+
+    await mainPage.getByTestId('server-edit-reg-holding_registers-500').click()
+    await expect(mainPage.getByTestId('add-reg-interval-input').locator('input')).toHaveValue('0.1')
+    await mainPage.keyboard.press('Escape')
+    await expect(mainPage.getByTestId('add-reg-address-input')).not.toBeVisible()
+  })
 })
