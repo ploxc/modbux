@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Open a `.mbmap` register map in the client.** The Load button on the register
+  grid also opens a `.mbmap.json` file, the open
+  [mbmap](https://github.com/nobrega8/mbmap-library) format for the registers of
+  one device model. Each register becomes a row with its data type, scaling
+  factor and a comment holding its name, unit and description, the bits of a
+  register become a bit map, and the file's word order sets the client's
+  endianness. What a map says and the client cannot hold (an offset, a little
+  byte order, a scale factor register, a word order that differs from the
+  file's) is listed in a warning instead of being dropped. Only version 2 opens.
 - **Undo and redo.** Cmd+Z or Ctrl+Z undoes the last change to the view you
   are on, and Cmd+Shift+Z, Ctrl+Shift+Z or Ctrl+Y redoes it. On the client that
   is the connection and register settings and the mapping, with a Load or a

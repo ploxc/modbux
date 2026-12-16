@@ -2,7 +2,7 @@ import FileOpen from '@mui/icons-material/FileOpen'
 import Box from '@mui/material/Box'
 import IconButton from '@mui/material/IconButton'
 import { useClientZustand } from '@renderer/context/client.zustand'
-import { migrateClientConfig, resetMessage } from '@shared'
+import { importMbmap, isMbmapFile, migrateClientConfig, resetMessage } from '@shared'
 import { useSnackbar } from 'notistack'
 import { useRef, useState, useCallback } from 'react'
 import { showMapping } from '@renderer/context/data.zustand'
@@ -27,8 +27,12 @@ const LoadButton = meme((): JSX.Element => {
       try {
         const content = await file.text()
 
-        // Use migration framework to handle all config versions
-        const migrationResult = migrateClientConfig(content)
+        // A `.mbmap` register map converts to a client config; anything else is
+        // a Modbux config and goes through the migration framework.
+        const imported = isMbmapFile(content) ? importMbmap(content) : undefined
+        const migrationResult = imported
+          ? { config: imported.config, migrated: false, futureVersion: undefined }
+          : migrateClientConfig(content)
         const { config, migrated, futureVersion } = migrationResult
 
         // Set name, endianness and register mapping, as one step to undo
@@ -49,6 +53,15 @@ const LoadButton = meme((): JSX.Element => {
           enqueueSnackbar({
             variant: 'success',
             message: 'Configuration opened successfully'
+          })
+        }
+
+        // What the map says and the client cannot hold is listed, not dropped.
+        if (imported && imported.warnings.length > 0) {
+          enqueueSnackbar({
+            variant: 'warning',
+            message: `Not imported: ${imported.warnings.join('; ')}`,
+            persist: true
           })
         }
 
@@ -104,7 +117,7 @@ const LoadButton = meme((): JSX.Element => {
           disabled={opening}
           color="primary"
           component="span"
-          title="load a modbux client configuration file"
+          title="load a modbux client configuration file or a .mbmap register map"
         >
           <FileOpen fontSize="small" />
         </IconButton>

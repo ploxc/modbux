@@ -86,3 +86,42 @@ describe('a file that reads', () => {
     expect(screen.getByTestId('load-config-btn')).not.toBeDisabled()
   })
 })
+
+describe('a .mbmap register map', () => {
+  const MBMAP = JSON.stringify({
+    mbmap: 2,
+    vendor: 'Example Corp',
+    model: 'EM-100',
+    registers: [
+      { name: 'Voltage', area: 'input', address: 0, type: 'float32', unit: 'V' },
+      { name: 'Offset', area: 'holding', address: 1, type: 'int16', offset: 5 }
+    ]
+  })
+
+  it('is converted, and what the client cannot hold is warned about', async () => {
+    render(<LoadButton />)
+
+    await pick(fileAnswering(() => Promise.resolve(MBMAP)))
+
+    await waitFor(() => expect(messages()).toContain('Configuration opened successfully'))
+    expect(useClientZustand.getState().registerMapping.input_registers[0]).toEqual({
+      dataType: 'float',
+      comment: 'Voltage [V]'
+    })
+    expect(useClientZustand.getState().name).toBe('Example Corp EM-100')
+    expect(messages()).toContain('Not imported: 1 register(s) have an offset, which is not applied')
+  })
+
+  it('is refused with the version it names, and the button takes another file', async () => {
+    render(<LoadButton />)
+
+    await pick(fileAnswering(() => Promise.resolve('{"mbmap": 1}')))
+
+    await waitFor(() =>
+      expect(messages()).toContain(
+        'Failed to load config: Only .mbmap version 2 can be opened, this file says 1'
+      )
+    )
+    expect(screen.getByTestId('load-config-btn')).not.toBeDisabled()
+  })
+})
